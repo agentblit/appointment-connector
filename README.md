@@ -69,33 +69,23 @@ Each online entity connects its own Google account from the dashboard. On bookin
 
 Offline entities store an address and/or Google Maps URL instead; no Google connection is required.
 
-## Build and push
-
-```bash
-docker build --platform linux/amd64 -t registry.agentblit.com/appointment-connector:latest .
-docker push registry.agentblit.com/appointment-connector:latest
-```
-
 ## Production deploy
 
-Manifests live in `infra/prod/internal/tools/`.
+Runs in every region (India, US, Singapore) at `https://appointment-connector.<region>.agentblit.com`
+(app + Postgres), from `infra/regions/base/connectors/appointment-connector.yaml`. Secrets go in
+`infra/regions/<region>/connectors/appointment-connector-secret.yaml` (copy
+`infra/regions/base/connectors/appointment-connector-secret.example.yaml`); "Login with Agentblit" uses
+that region's console, which has its own OAuth client for `appointment-connector`.
+
+The image is pinned to a git commit tag:
 
 ```bash
-# 1. Secrets (once)
-cp infra/prod/internal/tools/appointment-connector-secret.example.yaml \
-   infra/prod/internal/tools/appointment-connector-secret.yaml
-# fill BETTER_AUTH_SECRET, POSTGRES_PASSWORD, DATABASE_URL
-
-kubectl apply -f infra/prod/internal/tools/appointment-connector-secret.yaml
-kubectl apply -f infra/prod/internal/tools/appointment-connector.yaml
-
-# 2. Image
 cd appointment-connector
-docker build --platform linux/amd64 -t registry.agentblit.com/appointment-connector:latest .
-docker push registry.agentblit.com/appointment-connector:latest
-kubectl rollout restart deployment/appointment-connector -n internal
-kubectl rollout status deployment/appointment-connector -n internal
+tag=$(git rev-parse --short HEAD)
+docker build --platform linux/amd64 -t registry.agentblit.com/appointment-connector:$tag .
+docker push registry.agentblit.com/appointment-connector:$tag
+# set the tag in infra/regions/base/connectors/appointment-connector.yaml, then from infra/:
+for r in in us sg; do ./regions/apply.sh $r; done
 ```
 
-Public URL: `https://appointment-connector.agentblit.com`  
-Health: `https://appointment-connector.agentblit.com/api/health`
+Health: `https://appointment-connector.in.agentblit.com/api/health` (likewise `.us.` and `.sg.`).
