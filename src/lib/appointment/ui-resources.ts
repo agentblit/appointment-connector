@@ -8,6 +8,7 @@ const APP_BRIDGE_HELPER = `
 (function () {
   var nextId = 1;
   var pending = {};
+  var teardownId = null;
 
   function post(msg) {
     window.parent.postMessage(msg, "*");
@@ -16,15 +17,17 @@ const APP_BRIDGE_HELPER = `
   window.addEventListener("message", function (event) {
     var data = event.data;
     if (!data || data.jsonrpc !== "2.0") return;
-    if (data.id != null && pending[data.id]) {
+    if (!data.method && data.id != null && pending[data.id]) {
       var p = pending[data.id];
       delete pending[data.id];
       if (data.error) p.reject(new Error(data.error.message || "RPC error"));
       else p.resolve(data.result);
+      finishTeardown();
       return;
     }
     if (data.method === "ui/resource-teardown") {
-      post({ jsonrpc: "2.0", id: data.id, result: {} });
+      teardownId = data.id;
+      finishTeardown();
       return;
     }
     if (data.method === "ui/notifications/tool-input") {
@@ -41,6 +44,15 @@ const APP_BRIDGE_HELPER = `
       pending[id] = { resolve: resolve, reject: reject };
       post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
     });
+  }
+
+  // Answers once the app's own requests, and any that follow from them, are done.
+  function finishTeardown() {
+    setTimeout(function () {
+      if (teardownId == null || Object.keys(pending).length > 0) return;
+      post({ jsonrpc: "2.0", id: teardownId, result: {} });
+      teardownId = null;
+    }, 0);
   }
 
   function reportSize() {
@@ -72,15 +84,40 @@ const APP_BRIDGE_HELPER = `
     callTool: function (name, args) {
       return request("tools/call", { name: name, arguments: args || {} });
     },
-    updateModelContext: function (context) {
-      return request("ui/update-model-context", context || {});
-    },
-    // Posts a user message, which makes the agent answer.
-    sendMessage: function (text) {
-      return request("ui/message", {
-        role: "user",
-        content: [{ type: "text", text: text }]
-      });
+    // Saves the details, then posts a user message so the agent answers.
+    // If the chat cannot be reached, offers a retry that repeats only this.
+    tellAgent: function (text, details) {
+      var status = document.getElementById("status");
+      function send() {
+        return request("ui/update-model-context", {
+          content: [{ type: "text", text: text }],
+          structuredContent: details
+        }).then(function () {
+          return request("ui/message", {
+            role: "user",
+            content: [{ type: "text", text: text }]
+          });
+        }).catch(function () {
+          var row = document.createElement("div");
+          row.style.marginTop = "8px";
+          var note = document.createElement("div");
+          note.className = "muted";
+          note.textContent = "This is done, but the assistant has not been told yet.";
+          var retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "secondary";
+          retry.style.marginTop = "8px";
+          retry.textContent = "Tell the assistant";
+          retry.onclick = function () {
+            retry.disabled = true;
+            send().then(function () { row.remove(); });
+          };
+          row.appendChild(note);
+          row.appendChild(retry);
+          status.appendChild(row);
+        });
+      }
+      return send();
     },
     notifySize: reportSize,
     ready: function () {
@@ -396,7 +433,7 @@ export const CHECK_SLOTS_HTML = wrapHtml(
       }
     }
 
-    function showConfirmation(slot, name) {
+    function showConfirmation(slot, name, place) {
       document.getElementById("date-tabs").style.display = "none";
       document.getElementById("slots").style.display = "none";
       document.getElementById("book-form").style.display = "none";
@@ -415,6 +452,7 @@ export const CHECK_SLOTS_HTML = wrapHtml(
         '<div class="confirmation-time">Appointment with ' +
         escapeHtml(entityLabel) + " booked for " + escapeHtml(when) + ".</div>" +
         '<div class="muted">Confirmed for ' + escapeHtml(name) + "</div>" +
+        (place ? '<div class="muted">' + escapeHtml(place) + "</div>" : "") +
         "</div>" +
         "</div>";
       requestAnimationFrame(function () {
@@ -564,28 +602,21 @@ export const CHECK_SLOTS_HTML = wrapHtml(
         var summary =
           "Appointment with " + entityLabel + " booked for " + when + ".";
         state.booked = true;
-        showConfirmation(slot, name);
-        return window.McpAppBridge.updateModelContext({
-          content: [{ type: "text", text: summary }],
-          structuredContent: {
-            action: "appointment_booked",
-            appointment_id: booking.appointment_id || booking.id,
-            entity_id: state.entityId || state.args.entity_id,
-            entity_name: entityLabel,
-            slot_start: slot.start,
-            slot_end: slot.end,
-            timezone: state.timezone || state.args.timezone,
-            name: name,
-            email: email,
-            meeting_mode: booking.meeting_mode || null,
-            meeting_url: booking.meeting_url || null,
-            location_address: booking.location_address || null,
-            location_maps_url: booking.location_maps_url || null
-          }
-        }).then(function () {
-          return window.McpAppBridge.sendMessage(summary);
-        }).catch(function () {
-          // Booking already succeeded; context synchronization is best-effort.
+        showConfirmation(slot, name, booking.meeting_url || booking.location_address);
+        return window.McpAppBridge.tellAgent(summary, {
+          action: "appointment_booked",
+          appointment_id: booking.appointment_id || booking.id,
+          entity_id: state.entityId || state.args.entity_id,
+          entity_name: entityLabel,
+          slot_start: slot.start,
+          slot_end: slot.end,
+          timezone: state.timezone || state.args.timezone,
+          name: name,
+          email: email,
+          meeting_mode: booking.meeting_mode || null,
+          meeting_url: booking.meeting_url || null,
+          location_address: booking.location_address || null,
+          location_maps_url: booking.location_maps_url || null
         });
       }).catch(function (err) {
         status.className = "status err";
@@ -703,24 +734,17 @@ export const APPOINTMENTS_HTML = wrapHtml(
               timezone: state.args.timezone
             }).then(function () {
               appt.status = "cancelled";
-              setStatus("Cancelled.", true);
               render();
+              setStatus("Cancelled.", true);
               var whenLabel = appt.start_local || appt.start_time || "";
               var summary = "Cancelled appointment with " +
                 (appt.entity_name || "provider") +
                 (whenLabel ? " at " + whenLabel : "") + ".";
-              return window.McpAppBridge.updateModelContext({
-                content: [{ type: "text", text: summary }],
-                structuredContent: {
-                  action: "appointment_cancelled",
-                  appointment_id: appt.appointment_id,
-                  status: "cancelled",
-                  appointments: state.appointments
-                }
-              }).then(function () {
-                return window.McpAppBridge.sendMessage(summary);
-              }).catch(function () {
-                // Cancel already succeeded; persistence is best-effort.
+              return window.McpAppBridge.tellAgent(summary, {
+                action: "appointment_cancelled",
+                appointment_id: appt.appointment_id,
+                status: "cancelled",
+                appointments: state.appointments
               });
             }).catch(function (err) {
               setStatus(err.message || "Cancel failed", false);
