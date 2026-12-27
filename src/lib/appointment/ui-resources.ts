@@ -23,6 +23,10 @@ const APP_BRIDGE_HELPER = `
       else p.resolve(data.result);
       return;
     }
+    if (data.method === "ui/resource-teardown") {
+      post({ jsonrpc: "2.0", id: data.id, result: {} });
+      return;
+    }
     if (data.method === "ui/notifications/tool-input") {
       window.__onToolInput && window.__onToolInput(data.params || {});
     }
@@ -71,12 +75,19 @@ const APP_BRIDGE_HELPER = `
     updateModelContext: function (context) {
       return request("ui/update-model-context", context || {});
     },
+    // Posts a user message, which makes the agent answer.
+    sendMessage: function (text) {
+      return request("ui/message", {
+        role: "user",
+        content: [{ type: "text", text: text }]
+      });
+    },
     notifySize: reportSize,
     ready: function () {
       return request("ui/initialize", {
         protocolVersion: "2026-01-26",
         appCapabilities: { availableDisplayModes: ["inline"] },
-        clientInfo: { name: "appointment-mcp-app", version: "1.0.0" },
+        appInfo: { name: "appointment-mcp-app", version: "1.0.0" },
       }).then(function (result) {
         post({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
         return result;
@@ -423,20 +434,16 @@ export const CHECK_SLOTS_HTML = wrapHtml(
       }
     }
 
-    function hidePickerUi() {
-      var wrap = document.querySelector(".wrap");
-      if (wrap) {
-        wrap.style.display = "none";
-        wrap.innerHTML = "";
-      }
+    function showNoSlots(entityLabel) {
+      document.getElementById("date-tabs").style.display = "none";
+      document.getElementById("slots").style.display = "none";
+      document.getElementById("book-form").style.display = "none";
+      document.getElementById("subtitle").textContent = "";
+      var status = document.getElementById("status");
+      status.className = "status";
+      status.textContent = "No available times for " + entityLabel + " in this date range.";
       requestAnimationFrame(function () {
         window.McpAppBridge.notifySize && window.McpAppBridge.notifySize();
-        // Host may collapse/dismiss the card when height is 0.
-        window.parent.postMessage({
-          jsonrpc: "2.0",
-          method: "ui/notifications/size-changed",
-          params: { height: 0 }
-        }, "*");
       });
     }
 
@@ -450,9 +457,8 @@ export const CHECK_SLOTS_HTML = wrapHtml(
       tabs.innerHTML = "";
       updateEntityHeader();
       if (!state.slots.length) {
-        // No slots to pick — don't leave a useless "Choose a time" card open.
-        hidePickerUi();
         var emptyEntity = state.entityName || "this provider";
+        showNoSlots(emptyEntity);
         window.McpAppBridge.updateModelContext({
           content: [{
             type: "text",
@@ -460,7 +466,6 @@ export const CHECK_SLOTS_HTML = wrapHtml(
               " in the requested date range."
           }],
           structuredContent: {
-            uiComplete: true,
             action: "no_slots_available",
             entity_id: state.entityId || state.args.entity_id || null,
             entity_name: state.entityName || null,
@@ -563,7 +568,6 @@ export const CHECK_SLOTS_HTML = wrapHtml(
         return window.McpAppBridge.updateModelContext({
           content: [{ type: "text", text: summary }],
           structuredContent: {
-            uiComplete: true,
             action: "appointment_booked",
             appointment_id: booking.appointment_id || booking.id,
             entity_id: state.entityId || state.args.entity_id,
@@ -578,6 +582,8 @@ export const CHECK_SLOTS_HTML = wrapHtml(
             location_address: booking.location_address || null,
             location_maps_url: booking.location_maps_url || null
           }
+        }).then(function () {
+          return window.McpAppBridge.sendMessage(summary);
         }).catch(function () {
           // Booking already succeeded; context synchronization is best-effort.
         });
@@ -700,19 +706,19 @@ export const APPOINTMENTS_HTML = wrapHtml(
               setStatus("Cancelled.", true);
               render();
               var whenLabel = appt.start_local || appt.start_time || "";
+              var summary = "Cancelled appointment with " +
+                (appt.entity_name || "provider") +
+                (whenLabel ? " at " + whenLabel : "") + ".";
               return window.McpAppBridge.updateModelContext({
-                content: [{
-                  type: "text",
-                  text: "Cancelled appointment with " +
-                    (appt.entity_name || "provider") +
-                    (whenLabel ? " at " + whenLabel : "") + "."
-                }],
+                content: [{ type: "text", text: summary }],
                 structuredContent: {
                   action: "appointment_cancelled",
                   appointment_id: appt.appointment_id,
                   status: "cancelled",
-                  toolResult: { appointments: state.appointments }
+                  appointments: state.appointments
                 }
+              }).then(function () {
+                return window.McpAppBridge.sendMessage(summary);
               }).catch(function () {
                 // Cancel already succeeded; persistence is best-effort.
               });
