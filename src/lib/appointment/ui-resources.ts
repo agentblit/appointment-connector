@@ -9,6 +9,7 @@ const APP_BRIDGE_HELPER = `
   var nextId = 1;
   var pending = {};
   var teardownId = null;
+  var telling = Promise.resolve();
 
   function post(msg) {
     window.parent.postMessage(msg, "*");
@@ -121,7 +122,7 @@ const APP_BRIDGE_HELPER = `
           retry.textContent = "Tell the assistant";
           retry.onclick = function () {
             retry.disabled = true;
-            send().then(function () { row.remove(); });
+            sendInTurn().then(function () { row.remove(); });
           };
           row.appendChild(note);
           row.appendChild(retry);
@@ -129,7 +130,18 @@ const APP_BRIDGE_HELPER = `
           status.parentNode.appendChild(row);
         });
       }
-      return send();
+      // One at a time, so each message goes out with its own details. Some hosts
+      // never answer ui/message, so do not hold up the next one for long.
+      function sendInTurn() {
+        telling = telling.then(function () {
+          return Promise.race([
+            send(),
+            new Promise(function (resolve) { setTimeout(resolve, 5000); })
+          ]);
+        });
+        return telling;
+      }
+      return sendInTurn();
     },
     notifySize: reportSize,
     ready: function () {
