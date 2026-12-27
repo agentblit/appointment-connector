@@ -77,15 +77,21 @@ Runs in every region (India, US, Singapore) at `https://appointment-connector.<r
 `infra/regions/base/connectors/appointment-connector-secret.example.yaml`); "Login with Agentblit" uses
 that region's console, which has its own OAuth client for `appointment-connector`.
 
-The image is pinned to a git commit tag:
+Every region runs the `latest` image. Build once, push it, then restart each region:
 
 ```bash
 cd appointment-connector
+image=registry.agentblit.com/appointment-connector
 tag=$(git rev-parse --short HEAD)
-docker build --platform linux/amd64 -t registry.agentblit.com/appointment-connector:$tag .
-docker push registry.agentblit.com/appointment-connector:$tag
-# set the tag in infra/regions/base/connectors/appointment-connector.yaml, then from infra/:
-for r in in us sg; do ./regions/apply.sh $r; done
+docker build --platform linux/amd64 --provenance=false -t $image:latest -t $image:$tag .
+docker push $image:$tag && docker push $image:latest
+for r in in us sg; do
+  kubectl --kubeconfig ~/.kube/agentblit-$r.yaml -n internal rollout restart deployment/appointment-connector
+  kubectl --kubeconfig ~/.kube/agentblit-$r.yaml -n internal rollout status deployment/appointment-connector
+done
 ```
+
+The commit tag is the same image, kept for rollback: tag an older one as `latest`, push it and
+restart. No change in `infra` is needed.
 
 Health: `https://appointment-connector.in.agentblit.com/api/health` (likewise `.us.` and `.sg.`).
