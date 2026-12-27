@@ -82,7 +82,16 @@ const APP_BRIDGE_HELPER = `
 
   window.McpAppBridge = {
     callTool: function (name, args) {
-      return request("tools/call", { name: name, arguments: args || {} });
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var block = (result.content || [])[0];
+          throw new Error((block && block.text) || "Request failed");
+        }
+        return result;
+      });
+    },
+    updateModelContext: function (context) {
+      return request("ui/update-model-context", context || {});
     },
     // Saves the details, then posts a user message so the agent answers.
     // If the chat cannot be reached, offers a retry that repeats only this.
@@ -97,12 +106,14 @@ const APP_BRIDGE_HELPER = `
             role: "user",
             content: [{ type: "text", text: text }]
           });
+        }).then(function (result) {
+          if (result && result.isError) throw new Error("The message was not sent");
         }).catch(function () {
           var row = document.createElement("div");
           row.style.marginTop = "8px";
           var note = document.createElement("div");
           note.className = "muted";
-          note.textContent = "This is done, but the assistant has not been told yet.";
+          note.textContent = text + " The assistant has not been told yet.";
           var retry = document.createElement("button");
           retry.type = "button";
           retry.className = "secondary";
@@ -114,7 +125,8 @@ const APP_BRIDGE_HELPER = `
           };
           row.appendChild(note);
           row.appendChild(retry);
-          status.appendChild(row);
+          // Outside the status element, so a later status does not remove it.
+          status.parentNode.appendChild(row);
         });
       }
       return send();
